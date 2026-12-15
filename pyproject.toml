@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sphinx-walk-through"
+version = "0.1.0"
+description = "A Sphinx extension for interactive step-by-step code walk-throughs"
+readme = { file = "README.rst", content-type = "text/x-rst" }
+requires-python = ">=3.10"
+dependencies = [
+    "docutils>=0.20",
+    "sphinx>=7.0",
+]
+authors = [{ name = "Daniele Procida" }]
+keywords = ["sphinx", "walk-through", "code", "documentation"]
+classifiers = [
+    "Framework :: Sphinx :: Extension",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Documentation :: Sphinx",
+]
+
+[project.optional-dependencies]
+docs = [
+    "furo>=2024.1.29",
+    "sphinxcontrib-svg2pdfconverter[CairoSVG]~=2.1",
+]
+test = [
+    "pytest>=7.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["sphinx_walk_through*"]
+
+[tool.setuptools.package-data]
+sphinx_walk_through = ["static/*"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
