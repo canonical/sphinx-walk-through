@@ -1,10 +1,10 @@
 """Sphinx extension providing the ``walk-through`` directive."""
 
-import html
 import os
 import re
 
 from docutils import nodes as docutils_nodes
+from sphinx import addnodes
 from sphinx.util import logging
 
 from .directives import HeadingDirective, StepDirective, WalkThroughDirective
@@ -19,16 +19,6 @@ __version__ = "0.1.0"
 
 logger = logging.getLogger(__name__)
 
-STEP_TOC_ITEM_RE = re.compile(
-    r'<li><a class="reference internal" href="#step-[A-Za-z0-9_-]+">.*?<span class="walk-through-numeral">(\d+)</span>.*?</a></li>'
-)
-STEP_TOC_GROUP_RE = re.compile(
-    r'(?:<li><a class="reference internal" href="#step-[A-Za-z0-9_-]+">.*?</a></li>\s*)+'
-)
-STEP_TOC_NAV_RE = re.compile(r'<span class="walk-through-nav">.*?</span>')
-STEP_TOC_SPAN_RE = re.compile(
-    r'<span class="walk-through-numeral">(\d+)</span><strong class="walk-through-title">(.*?)</strong>'
-)
 ROLE_TARGET_RE = re.compile(r"^(.+?)\s*<([A-Za-z0-9_-]+)>$")
 
 
@@ -106,62 +96,96 @@ def _add_static_path(app):
         app.config.html_static_path.append(static_dir)
 
 
-HEADING_TOC_ITEM_RE = re.compile(
-    r'<li>(<a class="reference internal" href="#(heading-[A-Za-z0-9_-]+)">.*?</a>)</li>'
-)
-WALK_THROUGH_TOC_GROUP_RE = re.compile(
-    r'(?:<li><a class="reference internal" href="#(?:step|heading)-[A-Za-z0-9_-]+">.*?</a></li>\s*)+'
-)
+def _step_name_from_toc_li(li):
+    ref = li.next_node(docutils_nodes.reference)
+    if ref is not None:
+        anchor = ref.get("anchorname", "")
+        if anchor.startswith("#step-"):
+            return anchor[len("#step-") :]
+    return None
 
 
-def _sort_walk_through_toc(app, pagename, templatename, context, doctree):
-    toc = context.get("toc")
-    if not toc or ("#step-" not in toc and "#heading-" not in toc):
+def _clean_step_toc_li(li):
+    ref = li.next_node(docutils_nodes.reference)
+    if ref is None:
+        return
+    new_children = []
+    for child in ref.children:
+        classes = child.get("classes", []) if isinstance(child, docutils_nodes.Element) else []
+        if "walk-through-nav" in classes:
+            continue
+        if "walk-through-numeral" in classes:
+            new_children.append(docutils_nodes.Text(f"{child.astext()}. "))
+        elif "walk-through-title" in classes:
+            new_children.extend(child.children)
+        else:
+            new_children.append(child)
+    ref.children = []
+    ref.extend(new_children)
+
+
+def _update_walk_through_toc(app, doctree):
+    docname = app.env.docname
+    toc = app.env.tocs.get(docname)
+    if toc is None:
         return
 
-    headings = []
-    if app is not None and hasattr(app, "env"):
-        headings = getattr(app.env, "walk_through_headings", {}).get(pagename, [])
+    steps = getattr(app.env, "walk_through_steps", {}).get(docname, {})
+    headings = getattr(app.env, "walk_through_headings", {}).get(docname, [])
+    if not steps and not headings:
+        return
 
-    if headings:
+    for bl in list(toc.findall(docutils_nodes.bullet_list)):
         step_lis = {}
-        for m in STEP_TOC_ITEM_RE.finditer(toc):
-            href_m = re.search(r'href="#step-([A-Za-z0-9_-]+)"', m.group(0))
-            if href_m:
-                cleaned = STEP_TOC_SPAN_RE.sub(
-                    r"\1. \2", STEP_TOC_NAV_RE.sub("", m.group(0))
-                )
-                step_lis[href_m.group(1)] = cleaned
+        first_step_idx = None
+        for idx, child in enumerate(bl.children):
+            if isinstance(child, docutils_nodes.list_item):
+                name = _step_name_from_toc_li(child)
+                if name is not None:
+                    if first_step_idx is None:
+                        first_step_idx = idx
+                    _clean_step_toc_li(child)
+                    step_lis[name] = child
 
-        def rebuild_group(match):
-            parts = []
+        if not step_lis:
+            continue
+
+        if headings:
+            replacement_lis = []
             for h in headings:
-                children = [step_lis[s] for s in h["steps"] if s in step_lis]
-                label = html.escape(h["title"])
-                anchor = f'<a class="reference internal" href="#step-{h["first_step"]}">{label}</a>'
-                if children:
-                    parts.append(
-                        f"<li>{anchor}<ul>\n" + "\n".join(children) + "\n</ul></li>"
-                    )
-                else:
-                    parts.append(f"<li>{anchor}</li>")
-            return "\n".join(parts) if parts else match.group(0)
+                children_lis = [step_lis[s] for s in h["steps"] if s in step_lis]
+                heading_ref = docutils_nodes.reference(
+                    "",
+                    h["title"],
+                    internal=True,
+                    refuri=docname,
+                    anchorname=f"#step-{h['first_step']}",
+                )
+                heading_p = addnodes.compact_paragraph("", "", heading_ref)
+                heading_li = docutils_nodes.list_item("", heading_p)
+                if children_lis:
+                    heading_li += docutils_nodes.bullet_list("", *children_lis)
+                replacement_lis.append(heading_li)
+        else:
+            replacement_lis = [
+                li
+                for _, li in sorted(
+                    step_lis.items(),
+                    key=lambda kv: steps.get(kv[0], {}).get("num", 0),
+                )
+            ]
 
-        context["toc"] = WALK_THROUGH_TOC_GROUP_RE.sub(rebuild_group, toc)
-        return
-
-    def sort_group(match):
-        lis = list(STEP_TOC_ITEM_RE.finditer(match.group(0)))
-        if not lis:
-            return match.group(0)
-        sorted_lis = sorted(lis, key=lambda m: int(m.group(1)))
-        cleaned = [
-            STEP_TOC_SPAN_RE.sub(r"\1. \2", STEP_TOC_NAV_RE.sub("", m.group(0)))
-            for m in sorted_lis
-        ]
-        return "\n".join(cleaned)
-
-    context["toc"] = STEP_TOC_GROUP_RE.sub(sort_group, toc)
+        new_children = []
+        inserted = False
+        for child in bl.children:
+            if isinstance(child, docutils_nodes.list_item) and _step_name_from_toc_li(child) is not None:
+                if not inserted:
+                    new_children.extend(replacement_lis)
+                    inserted = True
+            else:
+                new_children.append(child)
+        bl.children = []
+        bl.extend(new_children)
 
 
 def setup(app):
@@ -174,11 +198,11 @@ def setup(app):
     app.add_directive("heading", HeadingDirective)
     app.add_role("step", _step_role)
     app.connect("env-purge-doc", _purge_walk_through_steps)
+    app.connect("doctree-read", _update_walk_through_toc, priority=600)
     app.connect("doctree-resolved", _resolve_step_xrefs)
     app.connect("builder-inited", _add_static_path)
     app.add_css_file("walk-through.css")
     app.add_js_file("walk-through.js")
-    app.connect("html-page-context", _sort_walk_through_toc)
     return {
         "version": __version__,
         "parallel_read_safe": True,

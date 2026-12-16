@@ -89,7 +89,8 @@ def _build_docs(tmp_path, rst_text, code_text=SAMPLE_CODE):
 
     (srcdir / "sample.py").write_text(code_text, encoding="utf-8")
     (srcdir / "conf.py").write_text(
-        'extensions = ["sphinx_walk_through"]\n',
+        'extensions = ["sphinx_walk_through"]\n'
+        'html_sidebars = {"**": ["localtoc.html"]}\n',
         encoding="utf-8",
     )
     (srcdir / "index.rst").write_text(rst_text, encoding="utf-8")
@@ -188,14 +189,13 @@ WalkThrough
     html, _, warnings = _build_docs(tmp_path, rst)
     assert warnings == ""
 
-    # Extract step links from the TOC (if theme renders local toc) or check order
+    # Extract step links from the rendered local TOC
     toc_matches = re.findall(r'href="#step-([^"]+)">(\d+\. [^<]+)</a>', html)
-    if toc_matches:
-        assert toc_matches == [
-            ("1", "1. first"),
-            ("2", "2. second"),
-            ("3", "3. third"),
-        ]
+    assert toc_matches == [
+        ("first", "1. first"),
+        ("second", "2. second"),
+        ("third", "3. third"),
+    ]
 
 
 def test_symbol_narrowed_by_end_at_and_emphasize_lines(tmp_path):
@@ -354,22 +354,38 @@ WalkThrough
     assert "walk-through-step-first_body" in first_blocks[0][0]
 
 
-def test_sort_walk_through_toc_orders_step_anchors_and_strips_nav():
-    from sphinx_walk_through import _sort_walk_through_toc
+def test_toc_orders_step_anchors_and_strips_nav(tmp_path):
+    rst = """\
+WalkThrough
+===========
 
-    context = {
-        "toc": (
-            '<ul>\n'
-            '<li><a class="reference internal" href="#step-one"><span class="walk-through-numeral">1</span><strong class="walk-through-title">One</strong><span class="walk-through-nav">Next</span></a></li>\n'
-            '<li><a class="reference internal" href="#step-three"><span class="walk-through-numeral">3</span><strong class="walk-through-title">Three</strong><span class="walk-through-nav">Previous</span></a></li>\n'
-            '<li><a class="reference internal" href="#step-two"><span class="walk-through-numeral">2</span><strong class="walk-through-title">Two</strong><span class="walk-through-nav">Previous · Next</span></a></li>\n'
-            '</ul>'
-        )
-    }
-    _sort_walk_through_toc(None, "doc", "html", context, None)
-    steps = re.findall(r'href="#step-([A-Za-z0-9_-]+)">([^<]+)</a>', context["toc"])
+..  walk-through:: sample.py
+
+    ..  step:: one One
+        :start-at: CONST_A
+        :end-at: CONST_B
+
+        Step 1.
+
+    ..  step:: two Two
+        :start-at: def main():
+
+        Step 2.
+
+    ..  step:: three Three
+        :symbol: Alpha.__init__
+
+        Step 3.
+"""
+    html, _, warnings = _build_docs(tmp_path, rst)
+    assert warnings == ""
+
+    toc_section = re.search(r'<h3><a href="#">Table of Contents</a></h3>.*', html, re.S)
+    assert toc_section is not None
+    toc_html = toc_section.group(0)
+    steps = re.findall(r'href="#step-([A-Za-z0-9_-]+)">([^<]+)</a>', toc_html)
     assert steps == [("one", "1. One"), ("two", "2. Two"), ("three", "3. Three")]
-    assert "walk-through-nav" not in context["toc"]
+    assert "walk-through-nav" not in toc_html
 
 
 def test_step_title_renders_inline_rst(tmp_path):
@@ -701,31 +717,9 @@ Intro Section
     assert 'class="walk-through-heading"' not in html
     assert '<h3 class="walk-through-step-title walk-through-step-header">' in html
 
-    from sphinx_walk_through import _sort_walk_through_toc
-
-    # _sort_walk_through_toc nests steps under TOC-only headings pointing to their first step
-    class DummyEnv:
-        walk_through_headings = {
-            "doc": [
-                {"id": "heading-set-up", "title": "Set-up", "first_step": "constants", "steps": ["constants"]},
-                {"id": "heading-main-loop", "title": "Main Loop", "first_step": "entrypoint", "steps": ["entrypoint"]},
-            ]
-        }
-
-    class DummyApp:
-        env = DummyEnv()
-
-    context = {
-        "toc": (
-            '<ul>\n'
-            '<li><a class="reference internal" href="#step-constants"><span class="walk-through-numeral">1</span><strong class="walk-through-title">Constants</strong></a></li>\n'
-            '<li><a class="reference internal" href="#step-entrypoint"><span class="walk-through-numeral">2</span><strong class="walk-through-title">Entry point</strong></a></li>\n'
-            '</ul>'
-        )
-    }
-    _sort_walk_through_toc(DummyApp(), "doc", "html", context, None)
-    assert '<a class="reference internal" href="#step-constants">Set-up</a><ul>' in context["toc"]
-    assert '<a class="reference internal" href="#step-entrypoint">Main Loop</a><ul>' in context["toc"]
+    # Headings appear in the rendered local TOC with their steps nested underneath
+    assert '<a class="reference internal" href="#step-constants">Set-up</a><ul>' in html
+    assert '<a class="reference internal" href="#step-entrypoint">Main Loop</a><ul>' in html
 
 
 def test_hide_lines_emits_range_classes_and_warns_on_invalid(tmp_path):
